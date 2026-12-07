@@ -47,10 +47,22 @@ def test_no_public_attributes_that_hold_state(bridge):
     assert public == []
 
 
+# The only methods allowed to mention keys. Both are one-way: they store or delete.
+KEY_METHODS = {"set_api_key", "remove_api_key"}
+
+
 def test_no_secret_or_generic_methods_on_the_bridge():
     forbidden = ("secret", "key", "sql", "execute", "eval", "exec", "shell", "open", "file")
-    for name in PUBLIC_API:
+    for name in PUBLIC_API - KEY_METHODS:
         assert not any(f in name for f in forbidden), name
+
+
+def test_no_method_can_read_a_key_back():
+    # A read would be named get_/read_/show_/reveal_/export_... plus key or secret.
+    for name in PUBLIC_API:
+        if "key" in name or "secret" in name:
+            assert name in KEY_METHODS, name
+            assert name.startswith(("set_", "remove_")), name
 
 
 def test_responses_use_the_envelope(bridge, tab):

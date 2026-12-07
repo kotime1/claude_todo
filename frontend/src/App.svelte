@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { api, whenReady, ApiError } from './lib/api'
   import { matches } from './lib/keys'
-  import type { Item, OutlineData, Settings, Snapshot, TabRow } from './lib/types'
+  import type { AIStatus, Item, OutlineData, Settings, Snapshot, TabRow } from './lib/types'
   import Tabs from './components/Tabs.svelte'
   import Outliner from './components/Outliner.svelte'
   import SettingsPanel from './components/SettingsPanel.svelte'
@@ -19,6 +19,7 @@
   let canRedo = $state(false)
   let showSettings = $state(false)
   let focusId = $state<string | null>(null)
+  let ai = $state<AIStatus | null>(null)
 
   const currentId = $derived(outline?.list.id ?? null)
 
@@ -68,6 +69,7 @@
         settings = state.settings
         applyTheme(state.settings)
         apply(state)
+        void api.aiStatus().then((s) => (ai = s)).catch(() => undefined)
         if (state.lists.length === 0) {
           const first = await api.createList('Inbox')
           apply(first)
@@ -205,6 +207,8 @@
             {onSnapshot}
             {onUpdated}
             onFocused={() => (focusId = null)}
+            aiReady={ai?.ready === true}
+            onNotice={say}
           />
         {/key}
       {/if}
@@ -215,6 +219,7 @@
         {settings}
         onSave={saveSettings}
         onRestore={restoreTab}
+        onAiChanged={(s) => (ai = s)}
         onClose={() => (showSettings = false)}
       />
     {/if}

@@ -5,10 +5,10 @@
  * surfaced to the caller, never swallowed. There is no network access from the page, so
  * this bridge is the only way anything reaches the database.
  */
-import type { Settings, Snapshot, State, Item } from './types'
+import type { AIStatus, AuditEntry, Item, PlanProposal, Settings, Snapshot, State } from './types'
 
 type Ok<T> = { ok: true; data: T }
-type Err = { ok: false; error: string }
+type Err = { ok: false; error: string; code?: string }
 
 interface Bridge {
   [method: string]: (...args: unknown[]) => Promise<Ok<unknown> | Err>
@@ -20,7 +20,14 @@ declare global {
   }
 }
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly code: string = 'error',
+  ) {
+    super(message)
+  }
+}
 
 function bridge(): Bridge {
   const api = window.pywebview?.api
@@ -39,7 +46,7 @@ async function call<T>(method: string, ...args: unknown[]): Promise<T> {
   const fn = bridge()[method]
   if (!fn) throw new ApiError(`Unknown action: ${method}`)
   const res = await fn(...args)
-  if (!res.ok) throw new ApiError(res.error)
+  if (!res.ok) throw new ApiError(res.error, res.code)
   return res.data as T
 }
 
@@ -78,4 +85,19 @@ export const api = {
   redo: (currentListId: string | null) => call<Snapshot>('redo', currentListId),
   saveSettings: (settings: Settings) =>
     call<{ settings: Settings }>('save_settings', settings),
+
+  // ---- AI (every call is opt-in; the backend refuses when AI is off or the tab is private)
+  aiStatus: () => call<AIStatus>('ai_status'),
+  setApiKey: (key: string) => call<AIStatus>('set_api_key', key),
+  removeApiKey: () => call<AIStatus>('remove_api_key'),
+  aiAudit: (limit = 30) => call<AuditEntry[]>('ai_audit', limit),
+  aiIsComplex: (text: string) => call<boolean>('ai_is_complex', text),
+  aiEstimate: (id: string) =>
+    call<{ shown: boolean; reason?: string; node: Item }>('ai_estimate', id),
+  aiResolveEstimate: (id: string, action: 'accept' | 'dismiss') =>
+    call<{ node: Item; can_undo: boolean; can_redo: boolean }>('ai_resolve_estimate', id, action),
+  aiProposePlan: (id: string) => call<PlanProposal>('ai_propose_plan', id),
+  aiApplyPlan: (id: string, auditId: number, chosen: number[]) =>
+    call<Snapshot & { added: number }>('ai_apply_plan', id, auditId, chosen),
+  aiDismissPlan: (auditId: number) => call<{ dismissed: boolean }>('ai_dismiss_plan', auditId),
 }

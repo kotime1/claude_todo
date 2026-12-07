@@ -89,3 +89,81 @@ def test_built_index_uses_classic_scripts_for_file_urls():
     assert 'type="module"' not in html
     assert "crossorigin" not in html
     assert not re.search(r'(src|href)="(https?:)?//', html)
+
+
+# ---------------------------------------------------------------- AI privacy rules in the UI
+
+SETTINGS = (SRC / "components" / "SettingsPanel.svelte").read_text(encoding="utf-8")
+API_TS = (SRC / "lib" / "api.ts").read_text(encoding="utf-8")
+OUTLINER = (SRC / "components" / "Outliner.svelte").read_text(encoding="utf-8")
+
+
+def test_api_key_field_is_a_password_input_and_is_cleared_on_submit():
+    assert 'type="password"' in SETTINGS
+    assert 'autocomplete="off"' in SETTINGS
+    # The field is emptied before the request is awaited, so the key does not linger in the page.
+    body = SETTINGS[SETTINGS.index("async function saveKey") :]
+    assert body.index("keyInput = ''") < body.index("await api.setApiKey")
+
+
+def test_ui_has_no_way_to_read_the_key_back():
+    # The only key-related calls are set and remove; status exposes a masked hint, never a value.
+    key_calls = re.findall(r"call<[^>]*>\('([a-z_]*key[a-z_]*)'", API_TS)
+    assert sorted(key_calls) == ["remove_api_key", "set_api_key"]
+    assert "get_api_key" not in API_TS and "reveal" not in API_TS.lower()
+
+
+def test_enabling_ai_requires_an_explicit_consent_checkbox():
+    assert "consent" in SETTINGS
+    assert "will be sent to Anthropic" in SETTINGS
+    # The enable switch is disabled until consent is ticked.
+    assert "disabled={!draft.ai.enabled && !consent}" in SETTINGS
+
+
+def test_ai_actions_are_only_started_by_a_click_never_automatically():
+    # Every network-backed AI call in the outliner is inside a function started from a handler.
+    for fn in ("estimate", "startPlan", "applyPlan", "resolve"):
+        assert f"async function {fn}" in OUTLINER
+    # The only AI call made by an effect is the local, free complexity check (no network).
+    expensive = re.compile(r"\.(aiEstimate|aiProposePlan|aiApplyPlan|aiResolveEstimate)\(")
+    cheap = re.compile(r"\.aiIsComplex\(")  # local and free; may be split across lines
+
+    # Every effect in the UI, taken over its real extent (brace matched), may only make the
+    # local check. A fixed-size window would spill into the next function and misreport.
+    seen_local_check = False
+    for path in SRC.rglob("*.svelte"):
+        for effect in _effects(path.read_text(encoding="utf-8")):
+            assert not expensive.search(effect), f"{path.name}: an effect calls a paid AI method"
+            seen_local_check |= bool(cheap.search(effect))
+    assert seen_local_check, "expected the complexity check effect to exist"
+
+
+def _effects(text: str) -> list[str]:
+    """The full source of each $effect(...) call, found by matching its parentheses."""
+    out = []
+    for m in re.finditer(r"\$effect\(", text):
+        depth = 0
+        for j in range(m.end() - 1, len(text)):
+            depth += text[j] == "("
+            depth -= text[j] == ")"
+            if depth == 0:
+                out.append(text[m.start() : j + 1])
+                break
+    return out
+
+
+def test_effect_scanner_finds_real_extents():
+    sample = (
+        "$effect(() => { a(); (b()) })\nfunction x() { api.aiEstimate(1) }\n$effect(() => { c() })"
+    )
+    found = _effects(sample)
+    assert len(found) == 2 and "aiEstimate" not in "".join(found)
+    # A paid call inside an effect, however it is formatted, is reported.
+    bad = "$effect(() => {\n  void api\n    .aiEstimate(id)\n})"
+    assert re.search(r"\.aiEstimate\(", _effects(bad)[0])
+
+
+def test_ai_text_is_rendered_as_text_only():
+    plan = (SRC / "components" / "PlanDialog.svelte").read_text(encoding="utf-8")
+    assert "{@html" not in plan and "innerHTML" not in plan
+    assert "{step}" in plan  # interpolated as text

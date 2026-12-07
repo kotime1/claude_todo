@@ -25,7 +25,9 @@ export interface Item {
   user_due: string | null
   ai_priority: number | null
   ai_effort_min: number | null
-  ai_status: string | null
+  ai_confidence: number | null
+  ai_rationale: string | null
+  ai_status: 'suggested' | 'accepted' | 'dismissed' | null
 }
 
 export interface OutlineData {
@@ -46,6 +48,8 @@ export interface Settings {
   ai: {
     enabled: boolean
     provider: string
+    fast_model: string
+    plan_model: string
     features: { suggestions: boolean; effort_and_priority: boolean; plans: boolean }
     min_confidence: number
     monthly_cap_usd: number
@@ -63,4 +67,32 @@ export interface Snapshot {
 
 export interface State extends Snapshot {
   settings: Settings
+}
+
+export interface AIStatus {
+  enabled: boolean
+  has_key: boolean
+  ready: boolean
+  key_hint: string | null
+  month_spend_usd: number
+  monthly_cap_usd: number
+  tokens_this_month: { input: number; output: number; calls: number }
+}
+
+export interface AuditEntry {
+  id: number
+  ts: string
+  model: string
+  feature: string
+  tokens_in: number | null
+  tokens_out: number | null
+  cost_usd: number
+  decision: string | null
+  note: string | null
+}
+
+export interface PlanProposal {
+  audit_id: number
+  source_text: string
+  steps: string[]
 }

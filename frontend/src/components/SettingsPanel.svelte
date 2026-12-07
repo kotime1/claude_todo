@@ -1,21 +1,94 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api } from '../lib/api'
-  import type { Settings, TabRow } from '../lib/types'
+  import type { AIStatus, AuditEntry, Settings, TabRow } from '../lib/types'
+  import { ApiError } from '../lib/api'
 
   interface Props {
     settings: Settings
     onSave: (next: Settings) => Promise<void>
     onClose: () => void
     onRestore: (id: string) => Promise<void>
+    onAiChanged: (status: AIStatus) => void
   }
-  let { settings, onSave, onClose, onRestore }: Props = $props()
+  let { settings, onSave, onClose, onRestore, onAiChanged }: Props = $props()
 
   // Edit a copy; every change is saved immediately so there is no "forgot to save" state.
   // svelte-ignore state_referenced_locally
   let draft = $state<Settings>($state.snapshot(settings) as Settings)
   let archived = $state<TabRow[]>([])
   let panel = $state<HTMLElement>()
+
+  // ---- AI
+  let status = $state<AIStatus | null>(null)
+  let keyInput = $state('')
+  let keyError = $state('')
+  let keyBusy = $state(false)
+  let consent = $state(false)
+  let audit = $state<AuditEntry[]>([])
+  let showAudit = $state(false)
+  const MODELS = [
+    ['claude-haiku-5-5', 'Haiku 5.5 (fastest, cheapest)'],
+    ['claude-sonnet-5-5', 'Sonnet 5.5 (balanced)'],
+    ['claude-opus-5-5', 'Opus 5.5 (most capable)'],
+  ] as const
+
+  async function loadAi() {
+    try {
+      status = await api.aiStatus()
+      onAiChanged(status)
+    } catch {
+      status = null
+    }
+  }
+
+  async function saveKey() {
+    const value = keyInput
+    keyError = ''
+    keyBusy = true
+    // Clear the field immediately: the key should not linger in the page once it is sent.
+    keyInput = ''
+    try {
+      status = await api.setApiKey(value)
+      onAiChanged(status)
+    } catch (e) {
+      keyError = e instanceof ApiError ? e.message : 'Could not save the key.'
+    } finally {
+      keyBusy = false
+    }
+  }
+
+  async function removeKey() {
+    try {
+      status = await api.removeApiKey()
+      onAiChanged(status)
+      draft.ai.enabled = false
+      await save()
+    } catch (e) {
+      keyError = e instanceof ApiError ? e.message : 'Could not remove the key.'
+    }
+  }
+
+  async function toggleAi(on: boolean) {
+    if (on && !consent) {
+      draft.ai.enabled = false
+      return
+    }
+    draft.ai.enabled = on
+    await save()
+    await loadAi()
+  }
+
+  async function toggleAudit() {
+    showAudit = !showAudit
+    if (showAudit) {
+      try {
+        audit = await api.aiAudit(30)
+      } catch {
+        audit = []
+      }
+    }
+  }
 
   const ACCENTS = ['#4f6bed', '#0091ff', '#30a46c', '#e5a000', '#f76b15', '#e5484d', '#8e4ec6']
 
@@ -38,6 +111,7 @@
 
   onMount(() => {
     void loadArchived()
+    void loadAi()
     panel?.focus()
   })
 
@@ -121,15 +195,129 @@
   </section>
 
   <section>
-    <h3>AI</h3>
+    <h3>AI (optional)</h3>
     <p class="note">
-      AI is off and nothing leaves this computer. AI features arrive in a later version; the
-      settings for them are saved now.
+      AI is off by default. When on, the text of <em>one item</em> is sent to Anthropic (Claude) only
+      when you click ⚡ or ✨ on it. Nothing is sent in the background, and nothing is applied until
+      you accept it.
     </p>
-    <label class="check">
-      <input type="checkbox" bind:checked={draft.ai.enabled} onchange={save} disabled />
-      Enable AI (not available yet)
-    </label>
+
+    <div class="field stack">
+      Claude API key
+      {#if status?.has_key}
+        <div class="keyrow">
+          <code>{status.key_hint}</code>
+          <button onclick={removeKey}>Remove</button>
+        </div>
+        <span class="note">Stored encrypted on this computer. It is never shown again.</span>
+      {:else}
+        <form
+          class="keyrow"
+          onsubmit={(e) => {
+            e.preventDefault()
+            if (keyInput.trim()) void saveKey()
+          }}
+        >
+          <input
+            type="password"
+            bind:value={keyInput}
+            placeholder="sk-ant-…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Claude API key"
+          />
+          <button type="submit" disabled={keyBusy || !keyInput.trim()}>Save</button>
+        </form>
+        <span class="note">
+          Get one at console.anthropic.com. It is stored encrypted and is never sent anywhere but Anthropic.
+        </span>
+      {/if}
+      {#if keyError}<span class="error" role="alert">{keyError}</span>{/if}
+    </div>
+
+    {#if status?.has_key}
+      {#if !draft.ai.enabled}
+        <label class="check consent">
+          <input type="checkbox" bind:checked={consent} />
+          <span>
+            I understand that the text of items I choose will be sent to Anthropic, and that
+            Anthropic's terms and privacy policy apply to it.
+          </span>
+        </label>
+      {/if}
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={draft.ai.enabled}
+          disabled={!draft.ai.enabled && !consent}
+          onchange={(e) => toggleAi(e.currentTarget.checked)}
+        />
+        Enable AI features
+      </label>
+    {:else}
+      <p class="note">Add a key to turn AI on.</p>
+    {/if}
+
+    {#if draft.ai.enabled}
+      <label class="check">
+        <input type="checkbox" bind:checked={draft.ai.features.effort_and_priority} onchange={save} />
+        Estimate priority and effort (⚡)
+      </label>
+      <label class="check">
+        <input type="checkbox" bind:checked={draft.ai.features.plans} onchange={save} />
+        Break tasks into steps (✨)
+      </label>
+      <label>
+        Estimates use
+        <select bind:value={draft.ai.fast_model} onchange={save}>
+          {#each MODELS as [id, label] (id)}<option value={id}>{label}</option>{/each}
+        </select>
+      </label>
+      <label>
+        Plans use
+        <select bind:value={draft.ai.plan_model} onchange={save}>
+          {#each MODELS as [id, label] (id)}<option value={id}>{label}</option>{/each}
+        </select>
+      </label>
+      <label>
+        Hide suggestions below {Math.round(draft.ai.min_confidence * 100)}% confidence
+        <input type="range" min="0" max="1" step="0.05" bind:value={draft.ai.min_confidence} onchange={save} />
+      </label>
+      <label>
+        Monthly limit: ${draft.ai.monthly_cap_usd.toFixed(2)}
+        <input type="range" min="0" max="50" step="0.5" bind:value={draft.ai.monthly_cap_usd} onchange={save} />
+      </label>
+      {#if status}
+        <p class="note">
+          This month: ${status.month_spend_usd.toFixed(3)} of ${status.monthly_cap_usd.toFixed(2)}
+          · {status.tokens_this_month.calls} requests ·
+          {(status.tokens_this_month.input + status.tokens_this_month.output).toLocaleString()} tokens.
+          Costs are estimates from published prices, and are an upper bound while a request is running.
+        </p>
+      {/if}
+      <p class="note">Tip: open a tab's ⋯ menu and choose "Never send to AI" to keep a whole tab private.</p>
+      <button class="link" onclick={toggleAudit}>{showAudit ? 'Hide' : 'Show'} what was sent</button>
+      {#if showAudit}
+        {#if audit.length === 0}
+          <p class="note">No requests yet.</p>
+        {:else}
+          <table class="audit">
+            <thead><tr><th>When</th><th>What</th><th>Model</th><th>Cost</th><th>You</th></tr></thead>
+            <tbody>
+              {#each audit as a (a.id)}
+                <tr>
+                  <td>{new Date(a.ts).toLocaleString()}</td>
+                  <td>{a.feature}</td>
+                  <td>{a.model.replace('claude-', '')}</td>
+                  <td>${a.cost_usd.toFixed(4)}</td>
+                  <td>{a.decision ?? ''}{a.note ? ` (${a.note})` : ''}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+      {/if}
+    {/if}
   </section>
 
   <section>
@@ -180,6 +368,24 @@
     padding: 0 5px; font-family: ui-monospace, Consolas, monospace; font-size: 0.9em;
   }
   .note { color: var(--text-dim); font-size: 0.85em; margin: 6px 0; }
+  .stack { flex-direction: column; align-items: stretch; gap: 6px; }
+  .keyrow { display: flex; gap: 8px; align-items: center; }
+  .keyrow input {
+    flex: 1; min-width: 0; font: inherit; padding: 6px 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  }
+  .keyrow code { flex: 1; padding: 6px 8px; background: var(--surface-2); border-radius: 6px; }
+  .keyrow button, .link {
+    font: inherit; padding: 5px 12px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  }
+  .keyrow button:disabled { opacity: 0.5; cursor: default; }
+  .link { border: 0; background: none; color: var(--accent); padding: 4px 0; }
+  .error { color: var(--danger); font-size: 0.85em; }
+  .consent { align-items: flex-start; font-size: 0.9em; }
+  .audit { width: 100%; border-collapse: collapse; font-size: 0.78em; margin-top: 6px; }
+  .audit th, .audit td { text-align: left; padding: 3px 6px 3px 0; border-bottom: 1px solid var(--border); }
+  .audit th { color: var(--text-dim); font-weight: 500; }
   .check { justify-content: flex-start; }
   .archived { list-style: none; padding: 0; margin: 0; }
   .archived li { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; }

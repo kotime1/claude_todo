@@ -1,9 +1,11 @@
 <script lang="ts">
   import { tick, onMount } from 'svelte'
-  import { api } from '../lib/api'
+  import { api, ApiError } from '../lib/api'
   import { matches } from '../lib/keys'
   import type { Item, OutlineData, Settings, Snapshot } from '../lib/types'
   import Row from './Row.svelte'
+  import PlanDialog from './PlanDialog.svelte'
+  import type { PlanProposal } from '../lib/types'
 
   interface Props {
     outline: OutlineData
@@ -13,8 +15,11 @@
     onSnapshot: (s: Snapshot) => void
     onUpdated: (item: Item, flags: { can_undo: boolean; can_redo: boolean }) => void
     onFocused: () => void
+    aiReady: boolean
+    onNotice: (message: string) => void
   }
-  let { outline, settings, focusId, run, onSnapshot, onUpdated, onFocused }: Props = $props()
+  let { outline, settings, focusId, run, onSnapshot, onUpdated, onFocused, aiReady, onNotice }: Props =
+    $props()
 
   let host = $state<HTMLElement>()
   let draft = $state('')
@@ -174,6 +179,99 @@
     await saveText(item, text)
   }
 
+  // ---- AI. Every request starts from a click. Nothing here runs by itself.
+  let busyId = $state<string | null>(null)
+  let plan = $state<{ nodeId: string; proposal: PlanProposal } | null>(null)
+  let applying = $state(false)
+  let complex = $state<Record<string, boolean>>({})
+
+  // Asked of the backend's local, free check (no network). Cached per text so typing in one
+  // row does not re-ask for the others.
+  const asked = new Map<string, boolean>()
+  $effect(() => {
+    if (!aiReady) {
+      complex = {}
+      return
+    }
+    for (const item of outline.items) {
+      const text = item.text
+      const known = asked.get(text)
+      if (known !== undefined) {
+        if (complex[item.id] !== known) complex[item.id] = known
+        continue
+      }
+      if (text.trim().split(/\s+/).length < 3) continue
+      asked.set(text, false)
+      api
+        .aiIsComplex(text)
+        .then((v) => {
+          asked.set(text, v)
+          for (const i of outline.items) if (i.text === text) complex[i.id] = v
+        })
+        .catch(() => asked.delete(text))
+    }
+  })
+
+  /** Show a failed AI call's reason. A "skipped" item is not an error worth alarming about. */
+  function aiFailed(e: unknown) {
+    onNotice(e instanceof ApiError ? e.message : 'The AI request failed.')
+  }
+
+  async function estimate(item: Item) {
+    if (busyId) return
+    busyId = item.id
+    try {
+      const r = await api.aiEstimate(item.id)
+      onUpdated(r.node, { can_undo: true, can_redo: false })
+      if (!r.shown) onNotice('The AI was not confident enough to suggest anything.')
+    } catch (e) {
+      aiFailed(e)
+    } finally {
+      busyId = null
+    }
+  }
+
+  async function resolve(item: Item, action: 'accept' | 'dismiss') {
+    try {
+      const r = await api.aiResolveEstimate(item.id, action)
+      onUpdated(r.node, r)
+    } catch (e) {
+      aiFailed(e)
+    }
+  }
+
+  async function startPlan(item: Item) {
+    if (busyId) return
+    busyId = item.id
+    try {
+      plan = { nodeId: item.id, proposal: await api.aiProposePlan(item.id) }
+    } catch (e) {
+      aiFailed(e)
+    } finally {
+      busyId = null
+    }
+  }
+
+  async function applyPlan(chosen: number[]) {
+    if (!plan || applying) return
+    applying = true
+    try {
+      const r = await api.aiApplyPlan(plan.nodeId, plan.proposal.audit_id, chosen)
+      plan = null
+      onSnapshot(r)
+    } catch (e) {
+      aiFailed(e)
+    } finally {
+      applying = false
+    }
+  }
+
+  async function cancelPlan() {
+    const p = plan
+    plan = null
+    if (p) await api.aiDismissPlan(p.proposal.audit_id).catch(() => undefined)
+  }
+
   const pending = new Map<string, ReturnType<typeof setTimeout>>()
 
   function saveText(item: Item, text: string) {
@@ -246,6 +344,12 @@
         onBlur={(text) => flush(item, text)}
         onToggle={(done) => toggle(item, done)}
         onCollapse={() => collapse(item)}
+        {aiReady}
+        showPlan={aiReady && item.kind === 'check' && complex[item.id] === true}
+        busy={busyId !== null}
+        onEstimate={() => estimate(item)}
+        onResolve={(a) => resolve(item, a)}
+        onPlan={() => startPlan(item)}
       />
     {/each}
   </ul>
@@ -277,6 +381,10 @@
     </p>
   {/if}
 </section>
+
+{#if plan}
+  <PlanDialog plan={plan.proposal} working={applying} onApply={applyPlan} onCancel={cancelPlan} />
+{/if}
 
 <style>
   .outliner { max-width: 760px; margin: 0 auto; padding: 24px 20px 80px; }

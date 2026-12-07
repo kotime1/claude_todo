@@ -40,3 +40,20 @@ def conn(tmp_path, memory_keyring):
     c = open_store(tmp_path)
     yield c
     c.close()
+
+
+@pytest.fixture(scope="session")
+def warm_sdk():
+    """Import the Anthropic SDK once (it takes ~12s on the dev machine). The app does the same
+    thing in a background thread; tests that make AI calls depend on this so they measure the
+    logic under test, not the import."""
+    from todo.ai import features
+
+    features.warm_up()
+
+
+def pytest_collection_modifyitems(items):
+    # Any test using the AI service or the Claude adapter needs the SDK warm.
+    for item in items:
+        if item.fspath.basename in ("test_ai_service.py", "test_ai_claude.py"):
+            item.fixturenames.insert(0, "warm_sdk")

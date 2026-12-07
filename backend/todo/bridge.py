@@ -6,7 +6,11 @@ every public non-callable attribute. So this class follows strict rules, enforce
 * All state is in underscore-prefixed attributes (pywebview skips those).
 * Every public method is on ``PUBLIC_API`` below, takes plain JSON-like arguments, checks
   their types, and does one narrow thing. There is no generic "run SQL/command" method.
-* Nothing here can read a secret. API keys are not reachable from the UI at all yet.
+* Nothing here can read a secret. The API key is write-only: ``set_api_key`` stores it and
+  returns a masked hint, ``remove_api_key`` deletes it, and no method returns the real value.
+* AI calls take seconds, so they must not hold the lock the whole time. ``_ai`` wraps them
+  with the same error handling as ``_api`` but leaves locking to the AI service, which takes
+  the lock only for its short database phases.
 * Every method returns ``{"ok": True, "data": ...}`` or ``{"ok": False, "error": "..."}``.
   Error text is safe to show. Unexpected errors are reduced to a generic message so that
   task text, keys or file paths are never echoed back.
@@ -22,9 +26,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from .ai.service import AIError, AIService, ProviderFactory
 from .domain import NodePatch, Outline, OutlineError
 from .settings import Settings, load_settings, save_settings
 from .storage.db import Connection
+from .storage.secrets import SecretError, delete_secret, describe_secrets, set_secret
 
 log = logging.getLogger("tasktree.bridge")
 
@@ -49,6 +55,16 @@ PUBLIC_API = frozenset(
         "undo",
         "redo",
         "save_settings",
+        "ai_status",
+        "set_api_key",
+        "remove_api_key",
+        "ai_estimate",
+        "ai_resolve_estimate",
+        "ai_propose_plan",
+        "ai_apply_plan",
+        "ai_dismiss_plan",
+        "ai_audit",
+        "ai_is_complex",
     }
 )
 
@@ -121,11 +137,45 @@ def _api(fn: Callable[..., Any]) -> Callable[..., dict]:
     return wrapper
 
 
+def _ai(fn: Callable[..., Any]) -> Callable[..., dict]:
+    """Like ``_api`` but does NOT hold the lock: the AI service locks only its short phases,
+    so a slow network call never freezes typing. Failures carry a stable ``code`` for the UI."""
+
+    @functools.wraps(fn)
+    def wrapper(self: Bridge, *args: Any, **kwargs: Any) -> dict:
+        try:
+            return {"ok": True, "data": fn(self, *args, **kwargs)}
+        except AIError as exc:
+            return {"ok": False, "error": exc.message, "code": exc.code}
+        except (OutlineError, _BadRequest, SecretError) as exc:
+            return {"ok": False, "error": str(exc), "code": "invalid"}
+        except ValidationError as exc:
+            return {"ok": False, "error": _friendly(exc), "code": "invalid"}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc), "code": "invalid"}
+        except Exception:
+            import sys
+
+            log.error("Unexpected error in %s: %s", fn.__name__, sys.exc_info()[0])
+            return {
+                "ok": False,
+                "error": "Something went wrong. Your data was not changed.",
+                "code": "error",
+            }
+
+    return wrapper
+
+
 class Bridge:
-    def __init__(self, conn: Connection):
+    def __init__(self, conn: Connection, *, provider_factory: ProviderFactory | None = None):
         self._lock = threading.RLock()
         self._conn = conn
         self._outline = Outline(conn)
+        self._ai = AIService(conn, lambda: self._lock, provider_factory=provider_factory)
+        # If AI is already set up, load the (slow) SDK in the background so the first click
+        # is quick. Skipped for tests, which pass their own provider.
+        if provider_factory is None:
+            self._ai.warm_up()
 
     # ---------------------------------------------------------------- helpers (private)
 
@@ -279,4 +329,80 @@ class Bridge:
     def save_settings(self, settings: dict) -> dict:
         checked = Settings.model_validate(_dict(settings, "settings"))
         save_settings(self._conn, checked)
-        return {"settings": load_settings(self._conn).model_dump()}
+        self._ai.warm_up()
+        return {"settings": load_settings(self._conn).model_dump(), "ai": self._ai.status()}
+
+    # ---------------------------------------------------------------- AI: key and status
+
+    @_api
+    def ai_status(self) -> dict:
+        return {**self._ai.status(), "key_hint": describe_secrets(self._conn)["anthropic_api_key"]}
+
+    @_api
+    def set_api_key(self, key: str) -> dict:
+        """Store the Claude key. Returns only a masked hint; the value is never sent back."""
+        set_secret(self._conn, "anthropic_api_key", _text(key, "key", 600))
+        self._ai.warm_up()
+        return {**self._ai.status(), "key_hint": describe_secrets(self._conn)["anthropic_api_key"]}
+
+    @_api
+    def remove_api_key(self) -> dict:
+        delete_secret(self._conn, "anthropic_api_key")
+        return {**self._ai.status(), "key_hint": None}
+
+    @_api
+    def ai_audit(self, limit: int = 50) -> list:
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise _BadRequest("Invalid limit.")
+        return self._ai.audit_entries(limit)
+
+    @_api
+    def ai_is_complex(self, text: str) -> bool:
+        """Local, free, no network: should the plan button be offered for this text?"""
+        return self._ai.complexity_hint(_text(text, "text", 5000))
+
+    # ---------------------------------------------------------------- AI: features (slow)
+
+    @_ai
+    def ai_estimate(self, node_id: str) -> dict:
+        nid = _id(node_id, "item")
+        out = self._ai.estimate(nid)
+        return {**out, "node": self._node_view(nid)}
+
+    @_ai
+    def ai_resolve_estimate(self, node_id: str, action: str) -> dict:
+        nid = _id(node_id, "item")
+        out = self._ai.resolve_estimate(nid, _choice(action, ("accept", "dismiss"), "action"))
+        return {**out, "node": self._node_view(nid), **self._flags_locked()}
+
+    @_ai
+    def ai_propose_plan(self, node_id: str) -> dict:
+        return self._ai.propose_plan(_id(node_id, "item"))
+
+    @_ai
+    def ai_apply_plan(self, node_id: str, audit_id: int, chosen: list) -> dict:
+        nid = _id(node_id, "item")
+        if not isinstance(audit_id, int) or isinstance(audit_id, bool):
+            raise _BadRequest("Invalid plan.")
+        if not isinstance(chosen, list) or len(chosen) > 20:
+            raise _BadRequest("Invalid selection.")
+        out = self._ai.apply_plan(nid, audit_id, chosen)
+        with self._lock:
+            return {**out, **self._snapshot(self._list_of(nid))}
+
+    @_ai
+    def ai_dismiss_plan(self, audit_id: int) -> dict:
+        if not isinstance(audit_id, int) or isinstance(audit_id, bool):
+            raise _BadRequest("Invalid plan.")
+        return self._ai.dismiss_plan(audit_id)
+
+    # ---------------------------------------------------------------- helpers for AI methods
+
+    def _node_view(self, node_id: str) -> dict | None:
+        with self._lock:
+            row = self._outline._row("nodes", node_id)
+            return row
+
+    def _flags_locked(self) -> dict:
+        with self._lock:
+            return self._flags()

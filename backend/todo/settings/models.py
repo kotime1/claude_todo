@@ -65,11 +65,17 @@ class AIFeatures(_Strict):
     plans: bool = True
 
 
+AIModel = Literal["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+
+
 class AISettings(_Strict):
     # Off until the user turns it on. Nothing leaves the device while this is False.
     enabled: bool = False
     provider: Literal["anthropic", "gemini", "openai", "custom"] = "anthropic"
     features: AIFeatures = Field(default_factory=AIFeatures)
+    # Only models with a known price are selectable, so the spend cap is always meaningful.
+    fast_model: AIModel = "claude-haiku-5-5"  # effort and priority estimates
+    plan_model: AIModel = "claude-opus-5-5"  # breaking a task into steps
     # Below this confidence, an AI suggestion is not shown at all.
     min_confidence: Annotated[float, Field(ge=0.0, le=1.0)] = 0.6
     # 0 means no AI spending is allowed even when enabled.

@@ -462,6 +462,16 @@ class Outline:
             sets = {k: v for k, v in sets.items() if node[k] != v}
             if not sets:
                 return
+            if "text" in sets and node["ai_status"] == "suggested":
+                # The suggestion was about the old wording. Do not leave it next to new text.
+                sets.update(
+                    ai_status=None,
+                    ai_priority=None,
+                    ai_effort_min=None,
+                    ai_confidence=None,
+                    ai_rationale=None,
+                    ai_audit_id=None,
+                )
             rec.node(node_id)
             self._update("nodes", node_id, sets)
 
@@ -484,6 +494,100 @@ class Outline:
 
         self._change("set_done", body)
         return self._require_node(node_id)
+
+    # ------------------------------------------------------------------ AI suggestions
+
+    def set_ai_suggestion(
+        self,
+        node_id: str,
+        *,
+        priority: int,
+        effort_min: int,
+        confidence: float,
+        rationale: str,
+        audit_id: int | None = None,
+    ) -> Row:
+        """Record an AI estimate as a *suggestion*. It never touches the user's own fields."""
+        if self.actor != "ai":
+            raise OutlineError("Only the AI actor can record suggestions.")
+
+        def body(rec: _Recorder) -> None:
+            self._require_node(node_id)
+            rec.node(node_id)
+            self._update(
+                "nodes",
+                node_id,
+                {
+                    "ai_priority": priority,
+                    "ai_effort_min": effort_min,
+                    "ai_confidence": confidence,
+                    "ai_rationale": rationale,
+                    "ai_status": "suggested",
+                    "ai_audit_id": audit_id,
+                },
+            )
+
+        self._change("ai_suggest", body)
+        return self._require_node(node_id)
+
+    def accept_ai_suggestion(self, node_id: str) -> Row:
+        """The user takes the suggestion: its values become the user's own values."""
+
+        def body(rec: _Recorder) -> None:
+            node = self._require_node(node_id)
+            if node["ai_status"] != "suggested":
+                raise OutlineError("There is no suggestion to accept.")
+            rec.node(node_id)
+            sets: dict[str, Any] = {"ai_status": "accepted"}
+            # A value the user already set is never overwritten by a suggestion.
+            if node["user_priority"] is None and node["ai_priority"] is not None:
+                sets["user_priority"] = node["ai_priority"]
+            if node["user_effort_min"] is None and node["ai_effort_min"] is not None:
+                sets["user_effort_min"] = node["ai_effort_min"]
+            self._update("nodes", node_id, sets)
+
+        self._change("accept_ai", body)
+        return self._require_node(node_id)
+
+    def dismiss_ai_suggestion(self, node_id: str) -> Row:
+        def body(rec: _Recorder) -> None:
+            node = self._require_node(node_id)
+            if node["ai_status"] != "suggested":
+                raise OutlineError("There is no suggestion to dismiss.")
+            rec.node(node_id)
+            self._update("nodes", node_id, {"ai_status": "dismissed"})
+
+        self._change("dismiss_ai", body)
+        return self._require_node(node_id)
+
+    def add_children(self, parent_id: str, texts: list[str], *, kind: Kind = "check") -> list[Row]:
+        """Add several items under one parent as a single undo step."""
+        if not texts:
+            raise OutlineError("There is nothing to add.")
+        cleaned = [clean_text(t, limit=MAX_TEXT) for t in texts]
+        ids = [uuid.uuid4().hex for _ in cleaned]
+
+        def body(rec: _Recorder) -> None:
+            parent = self._require_node(parent_id)
+            if self._depth(parent_id) + 1 > MAX_DEPTH - 1:
+                raise OutlineError(f"Items can be nested at most {MAX_DEPTH} levels deep.")
+            rec.node(parent_id)
+            self._update("nodes", parent_id, {"collapsed": 0})
+            siblings = self._sibling_ids("nodes", (parent["list_id"], parent_id))
+            key = siblings[-1]["order_key"] if siblings else None
+            now = _now()
+            for new_id, text in zip(ids, cleaned, strict=True):
+                key = key_between(key, None)
+                rec.node(new_id)
+                self.conn.execute(
+                    "INSERT INTO nodes (id, list_id, parent_id, order_key, kind, text, "
+                    "source_type, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?)",
+                    (new_id, parent["list_id"], parent_id, key, kind, text, now, now),
+                )
+
+        self._change("add_children", body)
+        return [self._require_node(i) for i in ids]
 
     def set_collapsed(self, node_id: str, collapsed: bool) -> None:
         """View state only: not logged and not undoable."""
