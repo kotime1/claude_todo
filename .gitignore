@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Node / frontend
+node_modules/
+dist/
+build/
+
+# Local data and secrets: never commit these
+*.db
+*.db-wal
+*.db-shm
+*.db.bak*
+*.sqlite*
+.env
+.env.*
+*.pem
+*.key
+
+# Local tooling
+.claude/settings.local.json
+.vscode/
+.idea/
