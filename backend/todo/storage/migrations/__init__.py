@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .v001_initial import SQL as _V001
+from .v002_undo import SQL as _V002
 
 
 @dataclass(frozen=True)
@@ -20,5 +21,5 @@ class Migration:
     sql: str
 
 
-MIGRATIONS: tuple[Migration, ...] = (Migration(1, _V001),)
+MIGRATIONS: tuple[Migration, ...] = (Migration(1, _V001), Migration(2, _V002))
 LATEST_VERSION = MIGRATIONS[-1].version

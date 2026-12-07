@@ -1,6 +1,6 @@
 # Security
 
-This describes what tasktree protects, how, and what it does not protect. It covers what is built today (phase 1). Items for later phases are listed under [Not built yet](#not-built-yet).
+This describes what tasktree protects, how, and what it does not protect. It covers what is built today (phases 1 and 2: storage, secrets, and the desktop window). Items for later phases are listed under [Not built yet](#not-built-yet).
 
 ## What is protected
 
@@ -42,11 +42,25 @@ A passphrase unlock mode would cover the unlocked-session case. It is a possible
 - Secure delete is on, so deleted rows are overwritten.
 - Tests that use the key store run against a fake in-memory one. Only one test, marked `credential_manager`, uses the real store, with a throwaway entry that it removes.
 
+## The window and the Python bridge
+
+The interface runs in a WebView2 window. These rules are in place:
+
+- **No open port.** The page is loaded from a `file://` URL. pywebview only starts a local HTTP server for relative paths or when asked, and this app does neither. A real-window test found no listening port for the process. Remote debugging and debug mode are not enabled, and a test fails if `http_server=True`, `debug=True` or a debugging port appears in `app.py`.
+- **Strict Content-Security-Policy.** `default-src 'none'`, scripts and styles only from the bundled files, no `unsafe-inline` or `unsafe-eval`, `connect-src 'none'`, no plugins, forms or `<base>`. The page cannot make network requests at all. Tests pin each of these directives, and a real-window test saw no violations.
+- **Item text is only ever a value.** Task and tab text is set as an input value or text node. Tests fail the build if UI code uses `{@html}`, `innerHTML`, `eval`, `fetch`, `WebSocket`, `localStorage` or inline `style="..."` attributes. A real-window test confirmed `<img src=x onerror=...>` typed into an item stays as text.
+- **The WebView keeps no browsing data.** pywebview's private mode is on, so cookies and web storage are not saved.
+- **A narrow bridge.** The UI can call only the methods on an allowlist (`PUBLIC_API` in `bridge.py`). A test runs pywebview's own discovery logic and requires the exposed set to equal that list exactly, with no public attributes that hold state. No method reads secrets, runs SQL or touches files. Every argument is type-checked and validated. Unexpected errors return a generic message, so task text, keys and file paths are not echoed back.
+- **All access is serialised** by a lock, since pywebview calls the bridge from several threads.
+- **Undo history is treated as untrusted data.** Column names in stored snapshots are checked against the table's real columns before any SQL is built, and a test confirms a tampered snapshot is refused.
+- **Text is cleaned on the way in.** Control characters (including newlines) become spaces and lengths are capped, in the backend, whatever the UI sent.
+
+What this does not cover: a compromised WebView2 runtime or Windows itself, and any malware that can already run as you.
+
 ## Not built yet
 
 These are planned and are not protections today:
 
-- The UI boundary rules (no localhost server, strict Content-Security-Policy, text always rendered as text, a narrow validated bridge).
 - Every AI protection: schema-validated output, accept-before-apply, data minimization, per-tab "never send", the egress allowlist and the audit log writer. (The audit table exists, nothing writes to it.)
 - Integration protections for Google and Slack.
 - Code signing and encrypted backups.

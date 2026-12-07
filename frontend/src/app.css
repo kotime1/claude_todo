@@ -1,0 +1,63 @@
+/*
+ * Design tokens. Every colour, size and spacing value in the UI comes from a variable here,
+ * so a theme is only data. Settings set --accent, --font-size and the data-* attributes on
+ * <html>; nothing else in the app hard-codes a colour.
+ */
+:root {
+  --accent: #4f6bed;
+  --font-size: 15px;
+  --row-pad: 6px;
+  --indent: 24px;
+  --radius: 8px;
+
+  --bg: #fbfbfa;
+  --surface: #ffffff;
+  --surface-2: #f3f3f1;
+  --border: #e3e3df;
+  --text: #1f2328;
+  --text-dim: #6a7078;
+  --danger: #c2362b;
+  --on-accent: #ffffff;
+  --shadow: 0 8px 28px rgba(20, 22, 26, 0.14);
+
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --bg: #16181b;
+  --surface: #1e2125;
+  --surface-2: #272b30;
+  --border: #33383e;
+  --text: #e8eaed;
+  --text-dim: #9aa1a9;
+  --danger: #ff7b72;
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+:root[data-density='compact'] { --row-pad: 3px; --indent: 20px; }
+:root[data-density='spacious'] { --row-pad: 10px; --indent: 28px; }
+:root[data-font='serif'] { --font: Georgia, 'Times New Roman', serif; }
+:root[data-font='mono'] { --font: ui-monospace, 'Cascadia Mono', Consolas, monospace; }
+
+* { box-sizing: border-box; }
+
+html, body, #app { height: 100%; margin: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--font-size);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+button { font: inherit; color: inherit; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

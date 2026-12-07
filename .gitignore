@@ -1,4 +1,4 @@
-# Python
+﻿# Python
 .venv/
 __pycache__/
 *.py[cod]
@@ -25,3 +25,6 @@ build/
 .claude/settings.local.json
 .vscode/
 .idea/
+
+# Built interface (rebuild with npm run build)
+frontend/dist/

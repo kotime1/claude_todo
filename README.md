@@ -2,19 +2,47 @@
 
 A desktop todo app for one user. It is an outliner (tabs, nested checkboxes and bullets) with an optional AI layer for suggestions, effort and priority estimates, and plans for complex tasks.
 
-> **Status: phase 1 (foundation) is built and tested.** The encrypted storage, key management, settings and secrets code exist under `backend/todo/`. There is no UI yet, and no AI code. Phases 2 onward are still design. Items marked **(unverified)** are assumptions to check before relying on them.
+> **Status: phases 1 and 2 are built.** The app runs as a desktop window with tabs, nested checkbox and bullet lists, keyboard editing, undo and redo, and a settings panel, all stored in an encrypted database. There is no AI code yet: the AI settings are saved but the feature switch is disabled. Phases 3 onward are still design. Items marked **(unverified)** are assumptions to check before relying on them.
 
-## Development
+## Run it
 
 ```powershell
-uv sync                                  # install locked dependencies
+uv sync                                  # install locked Python dependencies
+cd frontend; npm ci; npm run build; cd ..  # build the interface once (and after UI changes)
+uv run tasktree                          # start the app (no console window)
+```
+
+`uv run python -m todo` also works and keeps a console open, which is useful for seeing errors.
+
+The app database lives in your user data folder (`%LOCALAPPDATA%\tasktree\tasktree.db`) and its key in Windows Credential Manager under the name `tasktree`. Run `npm run dev` in `frontend` to rebuild on every save.
+
+## Develop
+
+```powershell
 uv run pytest                            # tests (uses a fake keyring, never your real one)
 uv run pytest -m credential_manager      # one extra test against the real Windows Credential Manager
 uv run ruff check .; uv run ruff format --check .
 uv run pip-audit
+cd frontend; npm run check; npm audit    # type-check the UI; audit its dependencies
 ```
 
-The app database lives in your user data folder (`%LOCALAPPDATA%\tasktree\tasktree.db`) and its key in Windows Credential Manager under the name `tasktree`.
+### Keyboard
+
+| Keys | Action |
+|---|---|
+| `Enter` | New item below. On an empty nested item, un-nests instead. |
+| `Tab` / `Shift+Tab` | Nest under the item above / un-nest |
+| `Shift+Enter` | New nested item |
+| `Ctrl+Enter` | Complete (a parent also completes its checkbox children) |
+| `Alt+↑` / `Alt+↓` | Move item up or down among its siblings |
+| `Ctrl+.` | Collapse or expand children |
+| `Ctrl+Shift+B` | Switch between checkbox and bullet |
+| `Backspace` on an empty item | Delete it (not if it has children) |
+| `Ctrl+Backspace` | Delete an item and everything nested in it |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
+| `Ctrl+1`…`9`, `Ctrl+Tab` | Switch tabs |
+
+Typing `- ` or `[] ` at the start of an item turns it into a bullet or a checkbox.
 
 ## Goals
 
@@ -150,9 +178,31 @@ All done. Code is in `backend/todo/`, tests in `tests/`.
 5. [x] Settings models with strict validation, defaults and a migration hook (`settings/`).
 6. [x] Write-only secrets API with masked output (`storage/secrets.py`).
 7. [x] `SECURITY.md` with the threat model and its limits.
-8. [x] Tests: 58 passing, covering key generation, wrong-key and missing-key cases, encryption on disk, migration rollback, settings fallback and secret masking.
+8. [x] Tests covering key generation, wrong-key and missing-key cases, encryption on disk, migration rollback, settings fallback and secret masking.
 
-Still to do in phase 2: the node and list operations (`domain/`) and the operation log code. The tables exist but nothing writes to them yet.
+## Core UI (phase 2)
+
+Built and tested. Code is in `backend/todo/domain/`, `backend/todo/bridge.py`, `backend/todo/app.py` and `frontend/`.
+
+- **Outline operations** (`domain/outline.py`): create, rename, colour, reorder and archive tabs; add, edit, nest, move, complete and delete items. Items nest up to 12 levels. Every change is one database transaction.
+- **Undo and redo** for every change, including tab changes. Each change stores a before and after copy of the rows it touched in `operation_log`, so undo and redo are the same mechanism for any actor (`user` now, `ai` and `integration` later). Rapid edits to one item's text within 5 seconds are one undo step. A change made after an undo discards the redo history but keeps its log rows. Collapsing is view state and is not undoable.
+- **Ordering** (`domain/ordering.py`): fractional keys, so moving an item rewrites only that item.
+- **Bridge** (`bridge.py`): the only thing the UI can call. A test runs the same discovery pywebview uses and checks that exactly the 17 allowlisted methods are exposed, with no public state.
+- **UI**: Svelte, built to a single classic script and loaded by `file://` URL. All colours, density and fonts come from CSS variables, so the theme, accent colour, density, font and text size in Settings are live and saved.
+
+### Known gaps and decisions
+
+- **Keybindings are fixed.** The settings model already stores remappable chords for the main actions, but the UI only displays them. Remapping is not built.
+- **Items cannot yet be moved between tabs**, and there is no drag-and-drop for items (tabs can be dragged). Use `Alt+↑/↓`, Tab and Shift+Tab.
+- **Priority, effort and due date** exist in the data model and show as chips, but there is no UI to set them yet. They matter first for the AI features.
+- **Archived tabs** are restored from Settings.
+- **Virtualised rendering** for very long lists is not built. The tree query handles thousands of items, but the UI renders every visible row.
+- **No installer yet.** It runs from source.
+- **Not tested on a high-DPI or screen reader setup.** Tab and row roles are in place, but accessibility has not been properly reviewed.
+
+### How it was checked
+
+176 automated tests pass (storage, key handling, ordering, every outline operation including undo of each, the bridge, and guards on the UI's security rules). The interface itself was driven in a real WebView window by a script that typed, nested, completed, undid and redid items, switched theme and added a tab. It saw no Content-Security-Policy violations, no listening network port, markup in item text stayed plain text, and the database file on disk was encrypted. That window script is not part of the repository, so UI behaviour is not covered by the automated suite.
 
 ## AI features
 

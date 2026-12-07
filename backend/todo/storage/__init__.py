@@ -25,6 +25,7 @@ def open_store(
     *,
     key_service: str = keystore.DEFAULT_SERVICE,
     key_account: str = keystore.DEFAULT_ACCOUNT,
+    check_same_thread: bool = True,
 ) -> Connection:
     """Open the app database, creating the key and database on first run.
 
@@ -51,7 +52,7 @@ def open_store(
                 ) from None
             key = keystore.create_key(key_service, key_account)
 
-        conn = open_encrypted(db_path, key)
+        conn = open_encrypted(db_path, key, check_same_thread=check_same_thread)
     except keystore.KeystoreError as exc:
         raise StartupError(f"The credential store is not usable: {exc}") from exc
     except DatabaseError as exc:

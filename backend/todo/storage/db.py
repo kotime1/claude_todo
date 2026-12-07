@@ -27,13 +27,21 @@ class MigrationError(DatabaseError):
     """A migration failed, or the database is newer than this app understands."""
 
 
-def open_encrypted(path: Path, key: bytes) -> Connection:
-    """Open (or create) an encrypted database and verify the key works."""
+def open_encrypted(path: Path, key: bytes, *, check_same_thread: bool = True) -> Connection:
+    """Open (or create) an encrypted database and verify the key works.
+
+    Pass ``check_same_thread=False`` only if the caller serialises all access itself
+    (the UI bridge does, with a lock).
+    """
     key_hex = key.hex()
     if not _HEX_KEY.fullmatch(key_hex):  # also guards the PRAGMA below
         raise DatabaseError("The database key must be exactly 32 bytes.")
 
-    conn = sqlcipher.connect(str(path), isolation_level=None)  # we manage transactions
+    conn = sqlcipher.connect(
+        str(path),
+        isolation_level=None,  # we manage transactions
+        check_same_thread=check_same_thread,
+    )
     try:
         # Raw-key form: SQLCipher skips its passphrase KDF because the key is already random.
         conn.execute(f"PRAGMA key = \"x'{key_hex}'\"")  # key_hex is validated hex above
